@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Visualizations</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+        onload="renderMathInElement(document.getElementById('post'));"></script>
+<link rel="stylesheet" href="../assets/blog.css">
+<script defer src="../assets/posts.js"></script>
+<script defer src="../assets/post-page.js"></script>
+<style>
+/* Post-specific. blog.css provides the base theme, article column and #controls. */
+#c { position: static; width: 100%; height: auto; display: block; background: #161b22; border: 1px solid #30363d; border-radius: 10px; }
+#mode { margin-top: 12px; font-size: 15px; color: #f0f6fc; }
+#stats { font-size: 12px; color: #8b949e; margin-top: 4px; line-height: 1.8; }
+.cache { display: flex; align-items: center; gap: 12px; margin-top: 12px; font-size: 12px; color: #8b949e; }
+.cache-label { min-width: 130px; }
+.cache-track { position: relative; flex: 1; height: 14px; background: #0d1117; border: 1px solid #30363d; border-radius: 7px; overflow: hidden; }
+.cache-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: #238636; border-radius: 7px; transition: width .45s cubic-bezier(.4, 0, .2, 1); }
+.cache-ref { position: absolute; top: -3px; bottom: -3px; width: 1px; background: #8b949e; right: 0; }
+.cache-val { min-width: 118px; text-align: right; color: #e6edf3; }
+#post a { color: #58a6ff; }
+#post table.modes { border-collapse: collapse; margin-top: 14px; font-size: 13px; width: 100%; }
+#post table.modes th, #post table.modes td { border: 1px solid #30363d; padding: 7px 10px; text-align: left; line-height: 1.6; }
+</style>
+</head>
+<body>
+<article id="post">
+  <p>Every query head normally carries its own key and value projections, and at inference those keys and values are what you cache. The cache is what makes long contexts expensive, so the obvious lever is to keep all the query heads and let several of them share one set of keys and values. One slider moves the whole way along that lever.</p>
+
+<div id="controls">
+  <label>K/V groups: <input type="range" id="sl-groups" min="0" max="3" step="1" value="3"><span id="v-groups">8</span></label>
+  <button id="btn-mha">MHA</button>
+  <button id="btn-gqa">GQA</button>
+  <button id="btn-mqa">MQA</button>
+  <label><input type="checkbox" id="cb-flow" checked> flow</label>
+</div>
+<canvas id="c"></canvas>
+<div id="mode"></div>
+<div id="stats"></div>
+<div class="cache">
+  <span class="cache-label">K/V cache per token</span>
+  <div class="cache-track"><div id="cache-fill" class="cache-fill"></div><div class="cache-ref"></div></div>
+  <span class="cache-val" id="cache-val"></span>
+</div>
+
+  <h2>The three modes are one parameter</h2>
+  <p>At 8 groups every head has private keys and values, which is ordinary multi-head attention. At 1 group all eight heads read the same keys and values, which is multi-query attention. Everything between is grouped-query attention. Nothing else about the architecture changes: same number of query heads, same \(d_{head}\), same attention maths per head.</p>
+
+  <table class="modes">
+    <tr><th>Mode</th><th>Groups</th><th>Cache</th><th>Cost</th></tr>
+    <tr><td><strong>MHA</strong></td><td>\(G = H\)</td><td>full</td><td>the baseline everything is measured against</td></tr>
+    <tr><td><strong>GQA</strong></td><td>\(1 &lt; G &lt; H\)</td><td>\(G/H\) of full</td><td>close to MHA quality at a fraction of the cache</td></tr>
+    <tr><td><strong>MQA</strong></td><td>\(G = 1\)</td><td>\(1/H\) of full</td><td>smallest cache, largest quality drop</td></tr>
+  </table>
+
+  <h2>Why it is a memory trick, not a compute trick</h2>
+  <p>Only K and V are cached, so the bytes per token are</p>
+
+  \[2 \cdot G \cdot d_{head} \cdot L \cdot \text{bytes}\]
+
+  <p>with \(G\) groups and \(L\) layers. The readout above assumes \(d_{head} = 128\), 32 layers and fp16. Every query head still does its own full attention, so the arithmetic barely moves; what shrinks is the cache and the bandwidth spent re-reading it on every decode step, which is the part that actually bounds generation speed.</p>
+
+  <p>Multi-query attention is from <a href="https://arxiv.org/abs/1911.02150">Shazeer (2019)</a>, which shares one key and value head across every query head. Grouped-query attention is from <a href="https://arxiv.org/abs/2305.13245">Ainslie et al. (2023)</a>, which generalised that to an intermediate number of key/value heads and showed an existing multi-head checkpoint can be uptrained into one for around 5% of the original pre-training compute. Llama 2 70B ships with 64 query heads and 8 key/value heads, so eight query heads share each one.</p>
+
+</article>
+<script>
+const W = 852, HROW = 26, GAP = 10, Y0 = 52;
+const NH = 8;                        // query heads, fixed
+const GROUPS = [1, 2, 4, 8];         // divisors of NH, so groups are even
+const PAL = ['#58a6ff', '#f0883e', '#56d364', '#bc8cff', '#f85149', '#e3b341', '#39c5cf', '#ff7b72'];
+const QX = 56, QW = 126, KVX = 560, KVW = 146;
+const CH = Y0 + NH * (HROW + GAP) - GAP + 24;
+const D_HEAD = 128, LAYERS = 32, BYTES = 2, CTX = 4096;
+
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+const slG = document.getElementById('sl-groups');
+const cbFlow = document.getElementById('cb-flow');
+
+let G = 8, flow = true, prevTs = 0;
+let sy = [], sa = [], col = [];
+
+const qY = h => Y0 + h * (HROW + GAP);
+const hexRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const PALR = PAL.map(hexRgb);
+const rgb = c => `${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])}`;
+
+function rr(x, y, w, h, r) {
+  cx.beginPath();
+  cx.moveTo(x + r, y);
+  cx.arcTo(x + w, y, x + w, y + h, r);
+  cx.arcTo(x + w, y + h, x, y + h, r);
+  cx.arcTo(x, y + h, x, y, r);
+  cx.arcTo(x, y, x + w, y, r);
+  cx.closePath();
+}
+
+/* Every head keeps its own K/V anchor. Heads in one group share a target, so
+   merging a group is just several anchors converging on the same point: the
+   non-leading ones fade out as they arrive, leaving a single shared K/V. */
+function targets() {
+  const per = NH / G, ty = [], ta = [], tc = [];
+  for (let h = 0; h < NH; h++) {
+    const lead = Math.floor(h / per) * per;
+    let sum = 0;
+    for (let m = 0; m < per; m++) sum += qY(lead + m);
+    ty.push(sum / per);
+    ta.push(h === lead ? 1 : 0);
+    tc.push(PALR[lead]);
+  }
+  return { ty, ta, tc };
+}
+
+function initState() {
+  const { ty, ta, tc } = targets();
+  sy = ty.slice();
+  sa = ta.slice();
+  col = tc.map(c => c.slice());
+}
+
+function settle(dt) {
+  const { ty, ta, tc } = targets();
+  const k = 1 - Math.exp(-dt / 0.11);
+  let drift = 0;
+  for (let h = 0; h < NH; h++) {
+    sy[h] += (ty[h] - sy[h]) * k;
+    sa[h] += (ta[h] - sa[h]) * k;
+    for (let i = 0; i < 3; i++) col[h][i] += (tc[h][i] - col[h][i]) * k;
+    drift += Math.abs(ty[h] - sy[h]) + Math.abs(ta[h] - sa[h]) * 40;
+  }
+  return drift;
+}
+
+function curve(h) {
+  const y0 = qY(h) + HROW / 2, y1 = sy[h] + HROW / 2;
+  return { x0: QX + QW, y0, cx0: QX + QW + 150, cx1: KVX - 150, x1: KVX, y1 };
+}
+
+const bez = (t, a, b, c, d) => {
+  const u = 1 - t;
+  return u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d;
+};
+
+function headBox(h) {
+  const c = col[h], y = qY(h);
+  rr(QX, y, QW, HROW, 6);
+  cx.fillStyle = `rgba(${rgb(c)},0.12)`;
+  cx.fill();
+  cx.strokeStyle = `rgba(${rgb(c)},0.9)`;
+  cx.lineWidth = 1.4;
+  cx.stroke();
+  cx.fillStyle = '#e6edf3';
+  cx.font = '11px monospace';
+  cx.textAlign = 'left';
+  cx.textBaseline = 'middle';
+  cx.fillText(`Q head ${h + 1}`, QX + 12, y + HROW / 2);
+}
+
+function kvChip(h) {
+  const c = col[h], y = sy[h];
+  cx.save();
+  cx.globalAlpha = Math.max(0, Math.min(1, sa[h]));
+  rr(KVX, y, KVW, HROW, 6);
+  cx.fillStyle = `rgba(${rgb(c)},0.14)`;
+  cx.fill();
+  cx.strokeStyle = `rgba(${rgb(c)},0.9)`;
+  cx.lineWidth = 1.4;
+  cx.stroke();
+  cx.beginPath();
+  cx.moveTo(KVX + KVW / 2, y + 5);
+  cx.lineTo(KVX + KVW / 2, y + HROW - 5);
+  cx.strokeStyle = `rgba(${rgb(c)},0.45)`;
+  cx.lineWidth = 1;
+  cx.stroke();
+  cx.fillStyle = '#e6edf3';
+  cx.font = '11px monospace';
+  cx.textAlign = 'center';
+  cx.textBaseline = 'middle';
+  cx.fillText('K', KVX + KVW * 0.25, y + HROW / 2);
+  cx.fillText('V', KVX + KVW * 0.75, y + HROW / 2);
+  cx.restore();
+}
+
+function draw(now) {
+  cx.clearRect(0, 0, W, CH);
+  const per = NH / G;
+
+  cx.font = '11px monospace';
+  cx.fillStyle = '#8b949e';
+  cx.textAlign = 'left';
+  cx.textBaseline = 'middle';
+  cx.fillText(`${NH} query heads`, QX, 26);
+  cx.fillText(G === 1 ? 'one shared K/V' : `${G} K/V groups`, KVX, 26);
+
+  for (let h = 0; h < NH; h++) {
+    const p = curve(h);
+    cx.strokeStyle = `rgba(${rgb(col[h])},0.42)`;
+    cx.lineWidth = 2;
+    cx.beginPath();
+    cx.moveTo(p.x0, p.y0);
+    cx.bezierCurveTo(p.cx0, p.y0, p.cx1, p.y1, p.x1, p.y1);
+    cx.stroke();
+  }
+
+  if (flow) {
+    const t0 = now / 1000;
+    for (let h = 0; h < NH; h++) {
+      const p = curve(h);
+      const t = (t0 * 0.42 + h * 0.125) % 1;
+      const x = bez(t, p.x0, p.cx0, p.cx1, p.x1);
+      const y = bez(t, p.y0, p.y0, p.y1, p.y1);
+      cx.beginPath();
+      cx.arc(x, y, 3, 0, Math.PI * 2);
+      cx.fillStyle = `rgba(${rgb(col[h])},${0.35 + 0.65 * Math.sin(t * Math.PI)})`;
+      cx.fill();
+    }
+  }
+
+  for (let h = 0; h < NH; h++) headBox(h);
+
+  // Faintest chips first so the surviving one sits on top of the pile.
+  [...Array(NH).keys()].sort((a, b) => sa[a] - sa[b]).forEach(h => {
+    if (sa[h] > 0.02) kvChip(h);
+  });
+
+  if (per > 1) {
+    cx.fillStyle = '#8b949e';
+    cx.font = '11px monospace';
+    cx.textAlign = 'left';
+    for (let g = 0; g < G; g++) {
+      const lead = g * per;
+      cx.save();
+      cx.globalAlpha = Math.max(0, Math.min(1, sa[lead]));
+      cx.fillText(`shared by ${per} heads`, KVX + KVW + 12, sy[lead] + HROW / 2);
+      cx.restore();
+    }
+  }
+}
+
+const fmt = b => b >= 1048576 ? `${(b / 1048576).toFixed(0)} MB` : `${(b / 1024).toFixed(0)} KB`;
+const cacheBytes = g => 2 * g * D_HEAD * LAYERS * BYTES;
+
+function sync() {
+  const per = NH / G;
+  const name = G === NH ? 'Multi-head attention (MHA)'
+    : G === 1 ? 'Multi-query attention (MQA)'
+    : 'Grouped-query attention (GQA)';
+  document.getElementById('v-groups').textContent = String(G);
+  document.getElementById('mode').textContent = name;
+  document.getElementById('stats').textContent =
+    `${NH} query heads · ${G} K/V ${G === 1 ? 'group' : 'groups'} · ` +
+    `${per} ${per === 1 ? 'head' : 'heads'} per group · ` +
+    `${fmt(cacheBytes(G) * CTX)} of cache at ${CTX} tokens`;
+  document.getElementById('cache-fill').style.width = `${(G / NH) * 100}%`;
+  document.getElementById('cache-val').textContent =
+    `${fmt(cacheBytes(G))}${per > 1 ? `  (1/${per}×)` : ''}`;
+}
+
+function size() {
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(W * dpr);
+  cv.height = Math.round(CH * dpr);
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function frame(ts) {
+  const dt = prevTs ? Math.min(0.05, (ts - prevTs) / 1000) : 0;
+  prevTs = ts;
+  const drift = settle(dt);
+  if (flow || drift > 0.4) draw(ts);
+  requestAnimationFrame(frame);
+}
+
+slG.addEventListener('input', () => { G = GROUPS[parseInt(slG.value)]; sync(); });
+cbFlow.addEventListener('change', () => {
+  flow = cbFlow.checked;
+  if (!flow) draw(performance.now());
+});
+const jump = g => { slG.value = String(GROUPS.indexOf(g)); G = g; sync(); };
+document.getElementById('btn-mha').addEventListener('click', () => jump(8));
+document.getElementById('btn-gqa').addEventListener('click', () => jump(2));
+document.getElementById('btn-mqa').addEventListener('click', () => jump(1));
+
+size();
+initState();
+sync();
+draw(0);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

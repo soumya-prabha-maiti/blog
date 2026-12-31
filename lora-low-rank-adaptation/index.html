@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Visualizations</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+        onload="renderMathInElement(document.getElementById('post'));"></script>
+<link rel="stylesheet" href="../assets/blog.css">
+<script defer src="../assets/posts.js"></script>
+<script defer src="../assets/post-page.js"></script>
+<style>
+#lora-widget {
+  margin: 18px 0 10px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 10px;
+  overflow: hidden;
+}
+#lora-widget #controls {
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid #30363d;
+  border-radius: 0;
+}
+#lora-widget .viz-scroll {
+  overflow-x: auto;
+  padding: 8px 0 0;
+}
+#c {
+  position: static;
+  width: 860px;
+  height: 570px;
+}
+#lora-widget .legend {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  padding: 0 12px 12px;
+  color: #8b949e;
+  font-size: 11px;
+}
+#lora-widget .swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 5px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+#lora-widget .positive { background: #58a6ff; }
+#lora-widget .negative { background: #f0883e; }
+#lora-widget .near-zero { background: #30363d; }
+#lora-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+#lora-stats .stat {
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 7px;
+  padding: 10px;
+  min-width: 0;
+}
+#lora-stats .stat-label {
+  color: #8b949e;
+  font-size: 10px;
+  line-height: 1.4;
+}
+#lora-stats .stat-value {
+  color: #e6edf3;
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#lora-stats .accent { color: #4ae168; }
+#lora-note {
+  padding: 0 14px 13px;
+  color: #8b949e;
+  font-size: 11px;
+  line-height: 1.6;
+}
+@media (max-width: 700px) {
+  #lora-stats { grid-template-columns: repeat(2, 1fr); }
+}
+</style>
+</head>
+<body>
+<article id="post">
+  <p>A large language model may already know the vocabulary, syntax and concepts a task needs. Fine-tuning does not always need to rewrite all of that knowledge. It often needs a smaller adjustment: answer in a new format, follow a domain's conventions or behave like a particular assistant.</p>
+
+  <p>Low-Rank Adaptation, or LoRA, represents that adjustment with two small matrices. The original model stays frozen. Training changes only the small matrices, cutting the number of trainable parameters while leaving the full model available for every forward pass.</p>
+
+  <h2>From one large update to two small factors</h2>
+  <p>Suppose a pretrained layer has a weight matrix \(W_0 \in \mathbb{R}^{d_{out} \times d_{in}}\). Full fine-tuning learns another matrix of the same size, \(\Delta W\), and adds it to the original:</p>
+
+  \[W' = W_0 + \Delta W\]
+
+  <p>LoRA freezes \(W_0\) and replaces the unrestricted update with a product of two thinner matrices:</p>
+
+  \[W' = W_0 + \frac{\alpha}{r}BA, \qquad B \in \mathbb{R}^{d_{out} \times r},\quad A \in \mathbb{R}^{r \times d_{in}}\]
+
+  <p>The rank \(r\) is the narrow passage in the middle. A rank-1 update can express one outer-product pattern. Rank 2 can combine two independent patterns, and each increase in rank adds another direction in which the layer can change. When \(r\) is much smaller than the layer width, \(A\) and \(B\) contain far fewer parameters than a full \(\Delta W\).</p>
+
+  <h2>See what rank changes</h2>
+  <p>The visualization uses a 16 × 16 target update whose components get progressively weaker. The upper row shows the two trainable factors and their product. The lower row compares the target update, the best rank-\(r\) approximation and what the approximation cannot yet represent.</p>
+
+  <p>Move the rank slider from 1 upward. The factor matrices widen, the approximation picks up more structure and the residual fades. This is an idealized best approximation, computed from known components so the geometry is visible. Real LoRA training discovers \(A\) and \(B\) with gradient descent rather than receiving a singular-value decomposition.</p>
+
+  <div id="lora-widget">
+    <div id="controls">
+      <label>Rank (r): <input type="range" id="rank" min="1" max="16" step="1" value="4"><span id="rank-value">4</span></label>
+      <label>Layer width (d): <input type="range" id="width" min="512" max="8192" step="512" value="4096"><span id="width-value">4096</span></label>
+      <button id="play">▶ Sweep rank</button>
+      <button id="reset">↺ Reset</button>
+    </div>
+    <div class="viz-scroll"><canvas id="c" width="1720" height="1140"></canvas></div>
+    <div class="legend">
+      <span><i class="swatch positive"></i>positive</span>
+      <span><i class="swatch near-zero"></i>near zero</span>
+      <span><i class="swatch negative"></i>negative</span>
+    </div>
+    <div id="lora-stats">
+      <div class="stat"><div class="stat-label">Full update</div><div class="stat-value" id="full-params"></div></div>
+      <div class="stat"><div class="stat-label">LoRA update</div><div class="stat-value accent" id="lora-params"></div></div>
+      <div class="stat"><div class="stat-label">Trainable fraction</div><div class="stat-value" id="trainable-fraction"></div></div>
+      <div class="stat"><div class="stat-label">Target energy captured</div><div class="stat-value" id="energy"></div></div>
+    </div>
+    <div id="lora-note">Matrix colors share one scale within the lower comparison. The factors use their own scale so their entries remain visible. The parameter counts describe one square projection layer.</div>
+  </div>
+
+  <h2>The parameter saving</h2>
+  <p>A square \(d \times d\) layer has \(d^2\) weights. Its LoRA factors have \(dr + rd = 2dr\). For the default width \(d=4096\) and rank \(r=4\), that is 32,768 trainable parameters instead of 16,777,216, or about 0.20% as many for that projection.</p>
+
+  <p>The frozen weights still take memory and still participate in the forward and backward passes. LoRA mainly removes their gradients and optimizer states. That is why the training-memory saving is large but not equal to the parameter ratio shown above.</p>
+
+  <h2>What the scale does</h2>
+  <p>The multiplier \(\alpha/r\) controls how strongly the learned branch affects the frozen layer. Dividing by rank keeps the update from growing automatically as more rank components are added. The visualization sets \(\alpha=r\), making the scale one, so the rank geometry is not mixed with a second effect.</p>
+
+  <p>LoRA commonly starts with one factor random and the other zero. Their product is therefore zero at the beginning, so the adapted model initially behaves exactly like the pretrained model. Training then moves the two factors together.</p>
+
+  <h2>Where LoRA fits</h2>
+  <p>LoRA works well when adaptation can be expressed through a limited set of directions: instruction following, output format, style and many domain tasks. The factors can also be merged into \(W_0\) after training, adding no extra matrix multiplication at inference time.</p>
+
+  <p>Rank is a capacity choice, not a universal quality dial. A higher rank trains more parameters and can represent a richer update, but it also costs more memory and may not help once the useful directions are already covered. If the task requires broad new knowledge or a large change to the model's capabilities, the update may not be low-rank enough and full fine-tuning or continued pretraining can be a better fit.</p>
+</article>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const rankSlider = document.getElementById('rank');
+const widthSlider = document.getElementById('width');
+const rankValue = document.getElementById('rank-value');
+const widthValue = document.getElementById('width-value');
+const playButton = document.getElementById('play');
+const size = 16;
+const displayWidth = 860;
+const displayHeight = 570;
+const pixelRatio = 2;
+let rank = 4;
+let playing = false;
+let lastStep = 0;
+
+function dctVector(frequency) {
+  const vector = [];
+  const normalization = frequency === 0 ? Math.sqrt(1 / size) : Math.sqrt(2 / size);
+  for (let i = 0; i < size; i++) {
+    vector.push(normalization * Math.cos(Math.PI * (i + 0.5) * frequency / size));
+  }
+  return vector;
+}
+
+const leftVectors = Array.from({ length: size }, (_, k) => dctVector(k));
+const rightVectors = Array.from({ length: size }, (_, k) => dctVector((k * 5) % size));
+const singularValues = Array.from({ length: size }, (_, k) => Math.exp(-k / 4.5));
+const signs = Array.from({ length: size }, (_, k) => k % 3 === 2 ? -1 : 1);
+
+function zeroMatrix(rows, columns) {
+  return Array.from({ length: rows }, () => Array(columns).fill(0));
+}
+
+function addComponent(matrix, component, limit = 1) {
+  const sigma = singularValues[component] * signs[component] * limit;
+  for (let row = 0; row < size; row++) {
+    for (let column = 0; column < size; column++) {
+      matrix[row][column] += sigma * leftVectors[component][row] * rightVectors[component][column];
+    }
+  }
+}
+
+function buildTarget() {
+  const matrix = zeroMatrix(size, size);
+  for (let component = 0; component < size; component++) addComponent(matrix, component);
+  return matrix;
+}
+
+function buildApproximation(activeRank) {
+  const matrix = zeroMatrix(size, size);
+  for (let component = 0; component < activeRank; component++) addComponent(matrix, component);
+  return matrix;
+}
+
+function buildFactors(activeRank) {
+  const a = zeroMatrix(activeRank, size);
+  const b = zeroMatrix(size, activeRank);
+  for (let component = 0; component < activeRank; component++) {
+    const root = Math.sqrt(singularValues[component]);
+    for (let column = 0; column < size; column++) {
+      a[component][column] = root * rightVectors[component][column];
+    }
+    for (let row = 0; row < size; row++) {
+      b[row][component] = signs[component] * root * leftVectors[component][row];
+    }
+  }
+  return { a, b };
+}
+
+const target = buildTarget();
+const targetScale = Math.max(...target.flat().map(Math.abs));
+
+function difference(first, second) {
+  return first.map((row, i) => row.map((value, j) => value - second[i][j]));
+}
+
+function matrixScale(matrix) {
+  return Math.max(0.0001, ...matrix.flat().map(Math.abs));
+}
+
+function mix(start, end, amount) {
+  return Math.round(start + (end - start) * amount);
+}
+
+function heatColor(value, scale) {
+  const amount = Math.min(1, Math.abs(value) / scale);
+  const eased = Math.pow(amount, 0.72);
+  const base = [22, 27, 34];
+  const destination = value >= 0 ? [88, 166, 255] : [240, 136, 62];
+  return `rgb(${mix(base[0], destination[0], eased)}, ${mix(base[1], destination[1], eased)}, ${mix(base[2], destination[2], eased)})`;
+}
+
+function drawMatrix(matrix, x, y, width, height, scale) {
+  const rows = matrix.length;
+  const columns = matrix[0].length;
+  const cellWidth = width / columns;
+  const cellHeight = height / rows;
+  ctx.fillStyle = '#0d1117';
+  ctx.fillRect(x - 2, y - 2, width + 4, height + 4);
+  for (let row = 0; row < rows; row++) {
+    for (let column = 0; column < columns; column++) {
+      ctx.fillStyle = heatColor(matrix[row][column], scale);
+      ctx.fillRect(x + column * cellWidth, y + row * cellHeight,
+        Math.max(1, cellWidth - 0.7), Math.max(1, cellHeight - 0.7));
+    }
+  }
+  ctx.strokeStyle = '#30363d';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x - 2, y - 2, width + 4, height + 4);
+}
+
+function label(text, x, y, color = '#e6edf3', font = '13px monospace') {
+  ctx.fillStyle = color;
+  ctx.font = font;
+  ctx.textAlign = 'center';
+  ctx.fillText(text, x, y);
+}
+
+function drawArrow(x1, x2, y) {
+  ctx.strokeStyle = '#4ae168';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x1, y);
+  ctx.lineTo(x2, y);
+  ctx.lineTo(x2 - 7, y - 5);
+  ctx.moveTo(x2, y);
+  ctx.lineTo(x2 - 7, y + 5);
+  ctx.stroke();
+}
+
+function draw() {
+  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  ctx.clearRect(0, 0, displayWidth, displayHeight);
+  ctx.fillStyle = '#161b22';
+  ctx.fillRect(0, 0, displayWidth, displayHeight);
+
+  const approximation = buildApproximation(rank);
+  const residual = difference(target, approximation);
+  const factors = buildFactors(rank);
+
+  label('LoRA learns two thin matrices', 430, 28, '#f0f6fc', 'bold 15px monospace');
+
+  const factorMax = 136;
+  const bWidth = Math.max(9, factorMax * rank / size);
+  const aHeight = Math.max(9, factorMax * rank / size);
+  const bX = 82 + (factorMax - bWidth) / 2;
+  const bY = 70;
+  const aX = 285;
+  const aY = 70 + (factorMax - aHeight) / 2;
+  const productX = 545;
+  const productY = 63;
+  const productSize = 150;
+
+  drawMatrix(factors.b, bX, bY, bWidth, factorMax, matrixScale(factors.b));
+  drawMatrix(factors.a, aX, aY, factorMax, aHeight, matrixScale(factors.a));
+  drawMatrix(approximation, productX, productY, productSize, productSize, targetScale);
+
+  label('B', 82 + factorMax / 2, 57, '#58a6ff', 'bold 15px monospace');
+  label(`16 × ${rank}`, 82 + factorMax / 2, 225, '#8b949e', '11px monospace');
+  label('×', 252, 143, '#8b949e', '24px monospace');
+  label('A', aX + factorMax / 2, 57, '#f0883e', 'bold 15px monospace');
+  label(`${rank} × 16`, aX + factorMax / 2, 225, '#8b949e', '11px monospace');
+  label('=', 477, 143, '#8b949e', '24px monospace');
+  label('BA', productX + productSize / 2, 50, '#4ae168', 'bold 15px monospace');
+  label('16 × 16', productX + productSize / 2, 225, '#8b949e', '11px monospace');
+  label(`rank ≤ ${rank}`, 765, 134, '#4ae168', '13px monospace');
+  drawArrow(715, 746, 142);
+
+  ctx.strokeStyle = '#30363d';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(38, 252);
+  ctx.lineTo(822, 252);
+  ctx.stroke();
+
+  label('How closely can rank r reproduce the desired update?', 430, 282, '#f0f6fc', 'bold 15px monospace');
+
+  const matrixSize = 174;
+  const lowerY = 328;
+  const targetX = 58;
+  const approximationX = 343;
+  const residualX = 628;
+  drawMatrix(target, targetX, lowerY, matrixSize, matrixSize, targetScale);
+  drawMatrix(approximation, approximationX, lowerY, matrixSize, matrixSize, targetScale);
+  drawMatrix(residual, residualX, lowerY, matrixSize, matrixSize, targetScale);
+
+  label('desired ΔW', targetX + matrixSize / 2, 315, '#e6edf3', '13px monospace');
+  label(`rank-${rank} BA`, approximationX + matrixSize / 2, 315, '#4ae168', '13px monospace');
+  label('residual ΔW − BA', residualX + matrixSize / 2, 315, '#e6edf3', '13px monospace');
+  label('≈', 287, 424, '#8b949e', '24px monospace');
+  label('+', 572, 424, '#8b949e', '24px monospace');
+
+  const captured = capturedEnergy(rank);
+  const error = Math.sqrt(Math.max(0, 1 - captured / 100)) * 100;
+  label('best low-rank approximation', approximationX + matrixSize / 2, 525, '#8b949e', '11px monospace');
+  label(`relative error ${error.toFixed(1)}%`, residualX + matrixSize / 2, 525, '#8b949e', '11px monospace');
+}
+
+function capturedEnergy(activeRank) {
+  const total = singularValues.reduce((sum, value) => sum + value * value, 0);
+  const captured = singularValues.slice(0, activeRank).reduce((sum, value) => sum + value * value, 0);
+  return captured / total * 100;
+}
+
+function formatCount(value) {
+  return new Intl.NumberFormat('en-US').format(value);
+}
+
+function updateStats() {
+  const width = +widthSlider.value;
+  const fullParameters = width * width;
+  const loraParameters = 2 * width * rank;
+  document.getElementById('full-params').textContent = formatCount(fullParameters);
+  document.getElementById('lora-params').textContent = formatCount(loraParameters);
+  document.getElementById('trainable-fraction').textContent = `${(loraParameters / fullParameters * 100).toFixed(2)}%`;
+  document.getElementById('energy').textContent = `${capturedEnergy(rank).toFixed(1)}%`;
+}
+
+function update() {
+  rank = +rankSlider.value;
+  rankValue.textContent = rank;
+  widthValue.textContent = widthSlider.value;
+  updateStats();
+  draw();
+}
+
+rankSlider.addEventListener('input', update);
+widthSlider.addEventListener('input', update);
+playButton.addEventListener('click', () => {
+  playing = !playing;
+  playButton.textContent = playing ? '⏸ Pause' : '▶ Sweep rank';
+});
+document.getElementById('reset').addEventListener('click', () => {
+  playing = false;
+  rankSlider.value = 4;
+  widthSlider.value = 4096;
+  playButton.textContent = '▶ Sweep rank';
+  update();
+});
+
+function animate(time) {
+  if (playing && time - lastStep > 600) {
+    rankSlider.value = rank === size ? 1 : rank + 1;
+    lastStep = time;
+    update();
+  }
+  requestAnimationFrame(animate);
+}
+
+update();
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Visualizations</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+        onload="renderMathInElement(document.getElementById('post'));"></script>
+<link rel="stylesheet" href="../assets/blog.css">
+<script defer src="../assets/posts.js"></script>
+<script defer src="../assets/post-page.js"></script>
+<style>
+#post a { color: #58a6ff; }
+#post code { color: #79c0ff; font-family: monospace; }
+#controls { margin-top: 12px; }
+#controls input[type=range] { width: 120px; }
+#controls select {
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  color: #e6edf3;
+  font-family: monospace;
+  padding: 4px 8px;
+}
+#timeline-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin: 2px 0 10px;
+  padding: 10px 20px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 10px;
+}
+#timeline-controls button {
+  padding: 4px 12px;
+  background: #238636;
+  border: 0;
+  border-radius: 4px;
+  color: #fff;
+  cursor: pointer;
+  font-family: monospace;
+}
+#timeline-controls button:hover { background: #2ea043; }
+#timeline-controls label { display: flex; gap: 7px; align-items: center; font-size: 12px; }
+#event-seek { width: min(230px, 42vw); }
+#event-count { min-width: 48px; color: #8b949e; }
+#c {
+  position: static;
+  width: 100%;
+  height: auto;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 10px;
+}
+#event-title { margin-top: 10px; color: #58a6ff; font-size: 13px; }
+#event-caption { min-height: 52px; margin-top: 2px; color: #8b949e; font-size: 13px; line-height: 1.7; }
+#stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0 6px;
+}
+.stat {
+  padding: 12px 14px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+}
+.stat-label { color: #8b949e; font-size: 11px; line-height: 1.4; }
+.stat-value { margin-top: 3px; color: #f0f6fc; font-size: 18px; line-height: 1.3; }
+.stat-detail { margin-top: 2px; color: #6e7681; font-size: 11px; line-height: 1.5; }
+.algorithm {
+  margin: 14px 0;
+  padding: 14px 18px;
+  overflow-x: auto;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  color: #c9d1d9;
+  font-size: 13px;
+  line-height: 1.8;
+  white-space: pre;
+}
+.comparison { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 13px; }
+.comparison th, .comparison td { padding: 8px 10px; border: 1px solid #30363d; text-align: left; }
+.comparison th { background: #161b22; color: #f0f6fc; }
+.comparison td { color: #c9d1d9; }
+.note {
+  margin-top: 14px;
+  padding: 12px 16px;
+  border-left: 3px solid #58a6ff;
+  background: #161b22;
+  color: #c9d1d9;
+  line-height: 1.7;
+}
+@media (max-width: 680px) {
+  #stats { grid-template-columns: 1fr; }
+  .stat { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .stat-detail { display: none; }
+}
+</style>
+</head>
+<body>
+<article id="post">
+  <p>Matrix multiplication does a large amount of arithmetic, but a straightforward GPU kernel can still spend most of its time moving data. Neighboring threads need many of the same values from matrices A and B. If every thread fetches those values independently from global memory, the GPU repeatedly pays for the same slow trip.</p>
+
+  <p>Tiling changes where reuse happens. A thread block cooperatively loads a small piece of A and a small piece of B into fast shared memory, reuses those values to update many outputs, then advances to the next slice of the reduction dimension. The multiplication is unchanged; only the movement of data is reorganized.</p>
+
+  <h2>Watch one output tile form</h2>
+  <p>The canvas follows one GPU thread block computing the highlighted tile of C. Press Play or move through the key events yourself. Click a different part of C to move the block. The tile-size slider changes how much data the threads share.</p>
+
+  <div id="controls">
+    <label>Tile edge: <input id="tile-size" type="range" min="0" max="3" step="1" value="2"><span id="tile-size-value">4 × 4</span></label>
+    <label>Output tile: <select id="output-tile"></select></label>
+    <button id="randomize">↺ New values</button>
+  </div>
+  <div id="timeline-controls">
+    <button id="play">▶ Play</button>
+    <button id="prev" title="Previous key event">⏮ Prev</button>
+    <button id="next" title="Next key event">⏭ Next</button>
+    <label>Speed: <input id="speed" type="range" min="0.5" max="2.5" step="0.5" value="1"><span id="speed-value">1×</span></label>
+    <label>Event: <input id="event-seek" type="range" min="0" max="1" step="1" value="0"><span id="event-count">1/1</span></label>
+  </div>
+
+  <canvas id="c" aria-label="Animated tiled matrix multiplication"></canvas>
+  <div id="event-title"></div>
+  <div id="event-caption"></div>
+
+  <div id="stats">
+    <div class="stat">
+      <div class="stat-label">Naive global reads</div>
+      <div class="stat-value" id="naive-reads">1,024</div>
+      <div class="stat-detail">Every output reloads its A row and B column.</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Tiled global reads</div>
+      <div class="stat-value" id="tiled-reads">256</div>
+      <div class="stat-detail">Idealized scalar reads for the complete 8 × 8 result.</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Reuse from each load</div>
+      <div class="stat-value" id="reuse">4×</div>
+      <div class="stat-detail">Arithmetic stays fixed; global-memory traffic falls.</div>
+    </div>
+  </div>
+
+  <h2>The sum is split along K</h2>
+  <p>For an output element, ordinary matrix multiplication is</p>
+
+  \[C_{ij} = \sum_{k=0}^{K-1} A_{ik}B_{kj}.\]
+
+  <p>A tiled kernel divides that sum into consecutive pieces. With tile edge T, the same product becomes</p>
+
+  \[AB = \sum_p A[:,\,pT:(p+1)T]\;B[pT:(p+1)T,\,:].\]
+
+  <p>Each term in this outer sum is one stop in the animation. The blue A tile and orange B tile cover the same K range. Multiplying them produces a partial result for the green output tile. The accumulator keeps the partial result while the block loads the next pair.</p>
+
+  <div class="note">There are no cross terms such as an A tile from one K range multiplied by a B tile from another. The columns selected from A and the rows selected from B must refer to the same positions in the shared K dimension.</div>
+
+  <h2>What the GPU is doing</h2>
+  <p>A simplified tiled kernel has four repeating actions:</p>
+
+  <div class="algorithm">for each K tile:
+    threads cooperatively load A_tile and B_tile from global memory
+    synchronize the thread block
+    accumulate A_tile × B_tile into per-thread registers
+    synchronize before replacing the shared tiles
+write the completed C tile to global memory</div>
+
+  <p>A thread block owns an output tile. Its threads usually compute one or more elements of that tile, keeping the running sums in registers. Shared memory belongs to the whole block, so a value loaded by one thread can be read by its neighbors after the synchronization barrier. When T is 4 in this small example, each fetched value participates in four multiply-accumulates instead of one.</p>
+
+  <table class="comparison">
+    <tr><th></th><th>Naive kernel</th><th>Tiled kernel</th></tr>
+    <tr><td>Arithmetic</td><td>\(2MNK\) FLOPs</td><td>\(2MNK\) FLOPs</td></tr>
+    <tr><td>Idealized global reads</td><td>\(2MNK\)</td><td>\(2MNK/T\)</td></tr>
+    <tr><td>Reuse location</td><td>Hardware caches, if values remain there</td><td>Explicit shared memory and registers</td></tr>
+    <tr><td>Coordination</td><td>Little within a block</td><td>Cooperative loads and barriers</td></tr>
+  </table>
+
+  <h2>Why fewer reads matter</h2>
+  <p>Global memory has high bandwidth, but it is far away compared with registers and on-chip shared memory. Matrix multiplication is useful on a GPU because every loaded value can support many multiply-accumulates. Tiling raises this arithmetic intensity: more arithmetic is performed for each byte fetched from global memory.</p>
+
+  <p>The read counts under the canvas are deliberately idealized. They count scalar values and assume every tile is loaded once by each block. Real performance also depends on whether adjacent threads make coalesced memory accesses, whether shared-memory addresses create bank conflicts, and whether the tile consumes so many registers or so much shared memory that too few blocks can remain resident on a streaming multiprocessor.</p>
+
+  <h2>From this picture to real kernels</h2>
+  <p>Production GEMM kernels add more levels of tiling. A thread block owns a large tile, each warp owns a smaller tile inside it, and each thread owns a register tile. Loads are vectorized and overlapped with computation through double buffering. Tensor cores replace scalar multiply-add instructions with small matrix operations, but they still rely on the same hierarchy: move a tile close to the compute units, reuse it heavily, and only then fetch the next one.</p>
+
+  <p>Tile size is therefore a hardware-specific trade-off rather than a universal constant. Larger tiles expose more reuse, as the slider shows, but require more on-chip storage and more participating threads. Good kernels choose shapes that fit the matrix dimensions, data type, GPU architecture, and the instruction shape used by the hardware.</p>
+</article>
+<script>
+const N = 8;
+const TILE_SIZES = [1, 2, 4, 8];
+const LOGICAL_W = 900;
+const LOGICAL_H = 690;
+const COLORS = {
+  bg: '#0d1117', panel: '#161b22', border: '#30363d', text: '#e6edf3',
+  muted: '#8b949e', dim: '#484f58', blue: '#58a6ff', orange: '#f0883e',
+  green: '#3fb950', red: '#f85149', purple: '#bc8cff', yellow: '#d29922'
+};
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const tileSlider = document.getElementById('tile-size');
+const tileValue = document.getElementById('tile-size-value');
+const outputSelect = document.getElementById('output-tile');
+const playButton = document.getElementById('play');
+const eventSeek = document.getElementById('event-seek');
+const eventCount = document.getElementById('event-count');
+const eventTitle = document.getElementById('event-title');
+const eventCaption = document.getElementById('event-caption');
+const speedInput = document.getElementById('speed');
+
+let A = [];
+let B = [];
+let C = [];
+let tileSize = 4;
+let selectedRow = 0;
+let selectedCol = 0;
+let events = [];
+let position = 0;
+let playing = false;
+let lastFrame = 0;
+let raf = 0;
+
+const matrixLayout = {
+  A: { x: 48, y: 92, cell: 22 },
+  B: { x: 354, y: 92, cell: 22 },
+  C: { x: 660, y: 92, cell: 22 }
+};
+
+function clamp(value, lo, hi) { return Math.max(lo, Math.min(hi, value)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function ease(t) { return t * t * (3 - 2 * t); }
+function rgba(hex, alpha) {
+  const value = parseInt(hex.slice(1), 16);
+  return `rgba(${value >> 16},${(value >> 8) & 255},${value & 255},${alpha})`;
+}
+
+function randomValue() {
+  const values = [-2, -1, -1, 0, 0, 1, 1, 2];
+  return values[Math.floor(Math.random() * values.length)];
+}
+
+function multiplyMatrices() {
+  C = Array.from({ length: N }, (_, i) => Array.from({ length: N }, (_, j) => {
+    let sum = 0;
+    for (let k = 0; k < N; k++) sum += A[i][k] * B[k][j];
+    return sum;
+  }));
+}
+
+function makeMatrices() {
+  A = Array.from({ length: N }, () => Array.from({ length: N }, randomValue));
+  B = Array.from({ length: N }, () => Array.from({ length: N }, randomValue));
+  multiplyMatrices();
+}
+
+function tileOrigin() {
+  return {
+    row: Math.floor(selectedRow / tileSize) * tileSize,
+    col: Math.floor(selectedCol / tileSize) * tileSize
+  };
+}
+
+function buildEvents() {
+  events = [{
+    type: 'select',
+    title: 'Choose an output tile',
+    caption: 'One GPU thread block owns the highlighted tile of C. Its accumulators start at zero.'
+  }];
+
+  for (let k0 = 0; k0 < N; k0 += tileSize) {
+    events.push({
+      type: 'load', k0,
+      title: `Load K positions ${k0}–${k0 + tileSize - 1}`,
+      caption: 'Threads cooperatively copy one A tile and one B tile from global memory into shared memory, then synchronize.'
+    });
+    for (let localK = 0; localK < tileSize; localK++) {
+      const k = k0 + localK;
+      events.push({
+        type: 'mac', k0, localK, k,
+        title: `Accumulate K position ${k}`,
+        caption: `The highlighted A column and B row form an outer product. Every output thread adds one product to its register accumulator.`
+      });
+    }
+  }
+
+  events.push({
+    type: 'write',
+    title: 'Write the completed tile',
+    caption: 'After every K position has contributed, the block writes its register accumulators to the highlighted tile of C in global memory.'
+  });
+
+  eventSeek.max = String(events.length - 1);
+  position = 0;
+  syncControls();
+}
+
+function populateOutputTiles() {
+  const previous = `${tileOrigin().row},${tileOrigin().col}`;
+  outputSelect.innerHTML = '';
+  for (let row = 0; row < N; row += tileSize) {
+    for (let col = 0; col < N; col += tileSize) {
+      const option = document.createElement('option');
+      option.value = `${row},${col}`;
+      option.textContent = `C[${row}:${row + tileSize}, ${col}:${col + tileSize}]`;
+      outputSelect.appendChild(option);
+    }
+  }
+  const available = [...outputSelect.options].some(option => option.value === previous);
+  outputSelect.value = available ? previous : '0,0';
+  const [row, col] = outputSelect.value.split(',').map(Number);
+  selectedRow = row;
+  selectedCol = col;
+}
+
+function updateStats() {
+  const naive = 2 * N * N * N;
+  const tiled = naive / tileSize;
+  document.getElementById('naive-reads').textContent = naive.toLocaleString();
+  document.getElementById('tiled-reads').textContent = tiled.toLocaleString();
+  document.getElementById('reuse').textContent = `${tileSize}×`;
+  tileValue.textContent = `${tileSize} × ${tileSize}`;
+}
+
+function currentTransition() {
+  const base = Math.floor(position);
+  const fraction = clamp(position - base, 0, 1);
+  const target = fraction > 0 && base < events.length - 1 ? base + 1 : base;
+  return { base, target, fraction };
+}
+
+function latestLoadIndex(upTo) {
+  for (let index = upTo; index >= 0; index--) {
+    if (events[index].type === 'load') return index;
+  }
+  return -1;
+}
+
+function accumulatorState(base, target, fraction) {
+  const origin = tileOrigin();
+  const values = Array.from({ length: tileSize }, () => Array(tileSize).fill(0));
+  for (let index = 0; index <= base; index++) {
+    const event = events[index];
+    if (event.type !== 'mac') continue;
+    addOuterProduct(values, origin, event.k, 1);
+  }
+  const targetEvent = events[target];
+  if (target > base && targetEvent.type === 'mac') {
+    addOuterProduct(values, origin, targetEvent.k, ease(fraction));
+  }
+  return values;
+}
+
+function addOuterProduct(values, origin, k, amount) {
+  for (let i = 0; i < tileSize; i++) {
+    for (let j = 0; j < tileSize; j++) {
+      values[i][j] += A[origin.row + i][k] * B[k][origin.col + j] * amount;
+    }
+  }
+}
+
+function drawRoundedRect(x, y, w, h, radius, fill, stroke = null, lineWidth = 1) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, radius);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lineWidth; ctx.stroke(); }
+}
+
+function drawMatrix(name, matrix, layout, state) {
+  const { x, y, cell } = layout;
+  ctx.fillStyle = COLORS.text;
+  ctx.font = '600 17px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(name, x + N * cell / 2, y - 30);
+  ctx.fillStyle = COLORS.muted;
+  ctx.font = '11px monospace';
+  ctx.fillText('global memory', x + N * cell / 2, y - 13);
+
+  const origin = tileOrigin();
+  for (let row = 0; row < N; row++) {
+    for (let col = 0; col < N; col++) {
+      const px = x + col * cell;
+      const py = y + row * cell;
+      let fill = COLORS.panel;
+      let textColor = COLORS.muted;
+      let value = matrix[row][col];
+
+      if (name === 'A' && state.activeK0 >= 0 && row >= origin.row && row < origin.row + tileSize && col >= state.activeK0 && col < state.activeK0 + tileSize) {
+        fill = rgba(COLORS.blue, 0.18);
+        textColor = COLORS.text;
+      }
+      if (name === 'B' && state.activeK0 >= 0 && row >= state.activeK0 && row < state.activeK0 + tileSize && col >= origin.col && col < origin.col + tileSize) {
+        fill = rgba(COLORS.orange, 0.18);
+        textColor = COLORS.text;
+      }
+      if (name.startsWith('C')) {
+        const selected = row >= origin.row && row < origin.row + tileSize && col >= origin.col && col < origin.col + tileSize;
+        if (selected) {
+          fill = rgba(COLORS.green, 0.12 + state.writeProgress * 0.18);
+          textColor = state.writeProgress > 0.45 ? COLORS.text : COLORS.dim;
+          value = state.writeProgress > 0.08 ? C[row][col] : '·';
+        } else {
+          value = '·';
+          textColor = COLORS.dim;
+        }
+      }
+
+      ctx.fillStyle = fill;
+      ctx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
+      ctx.strokeStyle = COLORS.border;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(px + 0.5, py + 0.5, cell - 1, cell - 1);
+      ctx.fillStyle = textColor;
+      ctx.font = '10px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(formatNumber(value), px + cell / 2, py + cell / 2 + 0.5);
+    }
+  }
+
+  if (name === 'C') {
+    ctx.strokeStyle = COLORS.green;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + origin.col * cell, y + origin.row * cell, tileSize * cell, tileSize * cell);
+  }
+}
+
+function formatNumber(value) {
+  if (typeof value !== 'number') return value;
+  if (Math.abs(value - Math.round(value)) < 0.01) return String(Math.round(value));
+  return value.toFixed(1);
+}
+
+function activeState() {
+  const transition = currentTransition();
+  let loadIndex = latestLoadIndex(transition.base);
+  const targetEvent = events[transition.target];
+  if (transition.target > transition.base && targetEvent.type === 'load') loadIndex = transition.target;
+  const loadEvent = loadIndex >= 0 ? events[loadIndex] : null;
+  const loadProgress = transition.target > transition.base && targetEvent.type === 'load'
+    ? ease(transition.fraction)
+    : loadEvent ? 1 : 0;
+  let activeMac = null;
+  if (targetEvent.type === 'mac') activeMac = targetEvent;
+  else if (transition.fraction === 0 && events[transition.base].type === 'mac') activeMac = events[transition.base];
+  const writeProgress = targetEvent.type === 'write'
+    ? (transition.target > transition.base ? ease(transition.fraction) : 1)
+    : events[transition.base].type === 'write' ? 1 : 0;
+
+  return {
+    ...transition,
+    targetEvent,
+    activeK0: loadEvent ? loadEvent.k0 : -1,
+    loadProgress,
+    activeMac,
+    writeProgress,
+    accumulators: accumulatorState(transition.base, transition.target, transition.fraction)
+  };
+}
+
+function drawArrow(fromX, fromY, toX, toY, color, progress) {
+  const t = ease(progress);
+  ctx.strokeStyle = rgba(color, 0.28 + 0.42 * Math.sin(Math.PI * t));
+  ctx.lineWidth = 2;
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath();
+  ctx.moveTo(fromX, fromY);
+  ctx.bezierCurveTo(fromX, fromY + 55, toX, toY - 50, toX, toY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const dotX = lerp(fromX, toX, t);
+  const bend = Math.sin(Math.PI * t) * 34;
+  const dotY = lerp(fromY, toY, t) + bend;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(dotX, dotY, 5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function tileGeometry(slotX, slotY) {
+  const cell = Math.min(34, 136 / tileSize);
+  const size = cell * tileSize;
+  return { x: slotX + (142 - size) / 2, y: slotY, cell, size };
+}
+
+function drawSharedTile(label, matrix, slotX, slotY, color, state, kind) {
+  const geometry = tileGeometry(slotX, slotY);
+  const { x, y, cell, size } = geometry;
+  const origin = tileOrigin();
+  const alpha = state.loadProgress;
+
+  if (state.activeK0 < 0 || alpha <= 0) return geometry;
+
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.font = '600 12px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(label, slotX + 71, slotY - 12);
+
+  for (let row = 0; row < tileSize; row++) {
+    for (let col = 0; col < tileSize; col++) {
+      const matrixRow = kind === 'A' ? origin.row + row : state.activeK0 + row;
+      const matrixCol = kind === 'A' ? state.activeK0 + col : origin.col + col;
+      const highlighted = state.activeMac && (kind === 'A' ? col === state.activeMac.localK : row === state.activeMac.localK);
+      const px = x + col * cell;
+      const py = y + row * cell;
+      ctx.fillStyle = highlighted ? rgba(color, 0.42) : rgba(color, 0.13);
+      ctx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
+      ctx.strokeStyle = highlighted ? color : COLORS.border;
+      ctx.lineWidth = highlighted ? 2 : 1;
+      ctx.strokeRect(px + 0.5, py + 0.5, cell - 1, cell - 1);
+      ctx.fillStyle = COLORS.text;
+      ctx.font = `${cell < 22 ? 9 : 11}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(matrix[matrixRow][matrixCol], px + cell / 2, py + cell / 2);
+    }
+  }
+  ctx.globalAlpha = 1;
+  return geometry;
+}
+
+function drawAccumulator(slotX, slotY, state) {
+  const geometry = tileGeometry(slotX, slotY);
+  const { x, y, cell } = geometry;
+  ctx.fillStyle = COLORS.green;
+  ctx.font = '600 12px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('register accumulators', slotX + 71, slotY - 12);
+
+  for (let row = 0; row < tileSize; row++) {
+    for (let col = 0; col < tileSize; col++) {
+      const value = state.accumulators[row][col];
+      const px = x + col * cell;
+      const py = y + row * cell;
+      const intensity = Math.min(0.32, Math.abs(value) / 14 * 0.3 + 0.05);
+      ctx.fillStyle = value < 0 ? rgba(COLORS.red, intensity) : rgba(COLORS.green, intensity);
+      ctx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
+      ctx.strokeStyle = COLORS.border;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(px + 0.5, py + 0.5, cell - 1, cell - 1);
+      ctx.fillStyle = COLORS.text;
+      ctx.font = `${cell < 22 ? 8 : 11}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(formatNumber(value), px + cell / 2, py + cell / 2);
+    }
+  }
+  return geometry;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+  ctx.fillStyle = COLORS.bg;
+  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+  const state = activeState();
+
+  ctx.fillStyle = COLORS.muted;
+  ctx.font = '11px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('GLOBAL MEMORY', 40, 42);
+  ctx.strokeStyle = COLORS.border;
+  ctx.beginPath();
+  ctx.moveTo(40, 51);
+  ctx.lineTo(860, 51);
+  ctx.stroke();
+
+  drawMatrix('A', A, matrixLayout.A, state);
+  drawMatrix('B', B, matrixLayout.B, state);
+  drawMatrix('C = A × B', C, matrixLayout.C, state);
+
+  ctx.fillStyle = COLORS.muted;
+  ctx.font = '22px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('×', 287, 183);
+  ctx.fillText('=', 592, 183);
+
+  drawRoundedRect(40, 336, 820, 308, 12, COLORS.panel, COLORS.border);
+  ctx.fillStyle = COLORS.text;
+  ctx.font = '600 14px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('ONE GPU THREAD BLOCK', 60, 365);
+  ctx.fillStyle = COLORS.muted;
+  ctx.font = '11px monospace';
+  ctx.fillText('shared memory', 98, 402);
+  ctx.fillText('per-thread registers', 625, 402);
+
+  const aGeometry = drawSharedTile('A tile', A, 82, 442, COLORS.blue, state, 'A');
+  const bGeometry = drawSharedTile('B tile', B, 339, 442, COLORS.orange, state, 'B');
+  const cGeometry = drawAccumulator(650, 442, state);
+
+  ctx.fillStyle = COLORS.muted;
+  ctx.font = '20px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('×', 311, 520);
+  ctx.fillText('→  +', 585, 520);
+
+  if (state.activeK0 >= 0 && state.targetEvent.type === 'load') {
+    const origin = tileOrigin();
+    const aSourceX = matrixLayout.A.x + (state.activeK0 + tileSize / 2) * matrixLayout.A.cell;
+    const aSourceY = matrixLayout.A.y + (origin.row + tileSize / 2) * matrixLayout.A.cell;
+    const bSourceX = matrixLayout.B.x + (origin.col + tileSize / 2) * matrixLayout.B.cell;
+    const bSourceY = matrixLayout.B.y + (state.activeK0 + tileSize / 2) * matrixLayout.B.cell;
+    drawArrow(aSourceX, aSourceY, aGeometry.x + aGeometry.size / 2, aGeometry.y, COLORS.blue, state.loadProgress);
+    drawArrow(bSourceX, bSourceY, bGeometry.x + bGeometry.size / 2, bGeometry.y, COLORS.orange, state.loadProgress);
+  }
+
+  if (state.activeMac) {
+    ctx.fillStyle = COLORS.yellow;
+    ctx.font = '11px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(`outer product for k = ${state.activeMac.k}`, 450, 612);
+  } else if (state.targetEvent.type === 'load') {
+    ctx.fillStyle = COLORS.muted;
+    ctx.font = '11px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('cooperative load  •  synchronize', 450, 612);
+  } else if (state.targetEvent.type === 'write') {
+    ctx.fillStyle = COLORS.green;
+    ctx.font = '11px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('write one completed tile to C', 450, 612);
+  }
+
+  if (state.writeProgress > 0) {
+    const origin = tileOrigin();
+    const targetX = matrixLayout.C.x + (origin.col + tileSize / 2) * matrixLayout.C.cell;
+    const targetY = matrixLayout.C.y + (origin.row + tileSize / 2) * matrixLayout.C.cell;
+    drawArrow(cGeometry.x + cGeometry.size / 2, cGeometry.y, targetX, targetY, COLORS.green, state.writeProgress);
+  }
+
+  ctx.fillStyle = COLORS.dim;
+  ctx.font = '10px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(`T = ${tileSize}  •  ${N / tileSize} K-tile${N / tileSize === 1 ? '' : 's'} to visit`, 840, 674);
+}
+
+function syncControls() {
+  const eventIndex = clamp(Math.round(position), 0, events.length - 1);
+  eventSeek.value = String(eventIndex);
+  eventCount.textContent = `${eventIndex + 1}/${events.length}`;
+  const transition = currentTransition();
+  const displayIndex = transition.fraction > 0.08 ? transition.target : transition.base;
+  eventTitle.textContent = `${displayIndex + 1}. ${events[displayIndex].title}`;
+  eventCaption.textContent = events[displayIndex].caption;
+  playButton.textContent = playing ? '❚❚ Pause' : '▶ Play';
+}
+
+function pause() {
+  playing = false;
+  lastFrame = 0;
+  cancelAnimationFrame(raf);
+  syncControls();
+}
+
+function jumpTo(index) {
+  pause();
+  position = clamp(index, 0, events.length - 1);
+  syncControls();
+  draw();
+}
+
+function frame(timestamp) {
+  if (!playing) return;
+  if (!lastFrame) lastFrame = timestamp;
+  const delta = Math.min(50, timestamp - lastFrame) / 1000;
+  lastFrame = timestamp;
+  const speed = Number(speedInput.value);
+  position += delta * speed / 1.25;
+  if (position >= events.length - 1) {
+    position = events.length - 1;
+    playing = false;
+  }
+  syncControls();
+  draw();
+  if (playing) raf = requestAnimationFrame(frame);
+}
+
+function togglePlay() {
+  if (playing) {
+    pause();
+    return;
+  }
+  if (position >= events.length - 1) position = 0;
+  playing = true;
+  lastFrame = 0;
+  syncControls();
+  raf = requestAnimationFrame(frame);
+}
+
+function resizeCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = LOGICAL_W * dpr;
+  canvas.height = LOGICAL_H * dpr;
+  canvas.style.aspectRatio = `${LOGICAL_W} / ${LOGICAL_H}`;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  draw();
+}
+
+function resetForConfiguration() {
+  pause();
+  populateOutputTiles();
+  buildEvents();
+  updateStats();
+  draw();
+}
+
+tileSlider.addEventListener('input', () => {
+  tileSize = TILE_SIZES[Number(tileSlider.value)];
+  resetForConfiguration();
+});
+
+outputSelect.addEventListener('change', () => {
+  const [row, col] = outputSelect.value.split(',').map(Number);
+  selectedRow = row;
+  selectedCol = col;
+  buildEvents();
+  draw();
+});
+
+document.getElementById('randomize').addEventListener('click', () => {
+  pause();
+  makeMatrices();
+  position = 0;
+  syncControls();
+  draw();
+});
+
+playButton.addEventListener('click', togglePlay);
+document.getElementById('prev').addEventListener('click', () => jumpTo(Math.ceil(position - 0.001) - 1));
+document.getElementById('next').addEventListener('click', () => jumpTo(Math.floor(position + 0.001) + 1));
+eventSeek.addEventListener('input', () => jumpTo(Number(eventSeek.value)));
+speedInput.addEventListener('input', () => {
+  document.getElementById('speed-value').textContent = `${Number(speedInput.value).toFixed(1).replace('.0', '')}×`;
+});
+
+canvas.addEventListener('click', event => {
+  const rect = canvas.getBoundingClientRect();
+  const x = (event.clientX - rect.left) * LOGICAL_W / rect.width;
+  const y = (event.clientY - rect.top) * LOGICAL_H / rect.height;
+  const layout = matrixLayout.C;
+  if (x < layout.x || y < layout.y || x >= layout.x + N * layout.cell || y >= layout.y + N * layout.cell) return;
+  selectedCol = clamp(Math.floor((x - layout.x) / layout.cell), 0, N - 1);
+  selectedRow = clamp(Math.floor((y - layout.y) / layout.cell), 0, N - 1);
+  const origin = tileOrigin();
+  outputSelect.value = `${origin.row},${origin.col}`;
+  buildEvents();
+  draw();
+});
+
+window.addEventListener('resize', resizeCanvas);
+
+makeMatrices();
+populateOutputTiles();
+buildEvents();
+updateStats();
+resizeCanvas();
+</script>
+</body>
+</html>

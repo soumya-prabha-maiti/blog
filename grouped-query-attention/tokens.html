@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The K/V cache, token by token</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+        onload="renderMathInElement(document.getElementById('post'));"></script>
+<link rel="stylesheet" href="../assets/blog.css">
+<!-- Variant page, not registered in posts.js: no post-page.js, so the header
+     below is written by hand rather than injected. -->
+<style>
+#c { position: static; width: 100%; height: auto; display: block; background: #161b22; border: 1px solid #30363d; border-radius: 10px; }
+#mode { margin-top: 12px; font-size: 15px; color: #f0f6fc; }
+#stats { font-size: 12px; color: #8b949e; margin-top: 4px; line-height: 1.8; }
+#legend { font-size: 11px; color: #6e7681; margin-top: 6px; }
+.cache { display: flex; align-items: center; gap: 12px; margin-top: 12px; font-size: 12px; color: #8b949e; }
+.cache-label { min-width: 150px; }
+.cache-track { position: relative; flex: 1; height: 14px; background: #0d1117; border: 1px solid #30363d; border-radius: 7px; overflow: hidden; }
+.cache-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: #238636; border-radius: 7px; transition: width .45s cubic-bezier(.4, 0, .2, 1); }
+.cache-val { min-width: 150px; text-align: right; color: #e6edf3; }
+#post a { color: #58a6ff; }
+</style>
+</head>
+<body>
+<article id="post">
+  <header class="post-header">
+    <a class="back-link" href="index.html">← back to the post</a>
+    <h1>The K/V cache, token by token</h1>
+    <p class="subtitle">The same slider, but with the sequence on the x axis: the cache is a grid of groups by tokens, and the area on screen is the memory.</p>
+  </header>
+
+  <p>The other widget shows which keys and values a query head is wired to. It leaves out the dimension that actually costs money. Keys and values are cached <em>per token</em>, so the cache is a grid: one row per K/V group, one column per token so far. Press play to decode and watch the grid grow to the right, then drag the group slider and watch it lose rows.</p>
+
+<div id="controls">
+  <label>K/V groups: <input type="range" id="sl-groups" min="0" max="3" step="1" value="3"><span id="v-groups">8</span></label>
+  <label>Tokens: <input type="range" id="sl-tokens" min="1" max="24" step="1" value="6"><span id="v-tokens">6</span></label>
+  <button id="btn-play">▶ Decode</button>
+  <button id="btn-reset">↺ Reset</button>
+</div>
+<canvas id="c"></canvas>
+<div id="mode"></div>
+<div id="stats"></div>
+<div id="legend">each cell holds one K vector and one V vector (upper and lower bar) for one token in one group</div>
+<div class="cache">
+  <span class="cache-label">cache for this sequence</span>
+  <div class="cache-track"><div id="cache-fill" class="cache-fill"></div></div>
+  <span class="cache-val" id="cache-val"></span>
+</div>
+
+  <h2>What the two axes cost you</h2>
+  <p>Growing to the right is not optional: every token you generate appends a column, for as long as the sequence lives. Losing rows is the only lever you control, and it is the one GQA pulls. Eight query heads still attend over every column; they just read fewer distinct rows.</p>
+
+  <p>At \(G = 1\) the grid is a single row and all eight heads read it, which is the redundancy multi-query attention exploits. At \(G = 8\) every head has a private row, and the grid is eight times the area for the same sequence.</p>
+
+  \[\text{cache} = \underbrace{T}_{\text{columns}} \cdot \underbrace{G}_{\text{rows}} \cdot 2 \cdot d_{head} \cdot L \cdot \text{bytes}\]
+
+  <p>One cell is \(2 \cdot 128 \cdot 32 \cdot 2 = 16\) KB at \(d_{head} = 128\), 32 layers and fp16, which is the figure the readout multiplies up.</p>
+
+</article>
+<script>
+const TOKENS = ['The', 'cat', 'sat', 'on', 'the', 'mat', 'and', 'the', 'dog', 'watched',
+                'it', 'from', 'the', 'door', 'while', 'rain', 'fell', 'on', 'the', 'roof',
+                'all', 'after', 'noon', '.'];
+const NH = 8, GROUPS = [1, 2, 4, 8];
+const PAL = ['#58a6ff', '#f0883e', '#56d364', '#bc8cff', '#f85149', '#e3b341', '#39c5cf', '#ff7b72'];
+const W = 852, CELLH = 30, CELLW = 26, GRID_X = 210, GRID_TOP = 100, CHIP_X = 24, CHIP_W = 126;
+const CH = GRID_TOP + NH * CELLH + 22;
+const STEP = 0.85;                       // seconds per decoded token
+const D_HEAD = 128, LAYERS = 32, BYTES = 2, CELL_BYTES = 2 * D_HEAD * LAYERS * BYTES;
+
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+const slG = document.getElementById('sl-groups');
+const slT = document.getElementById('sl-tokens');
+const btnPlay = document.getElementById('btn-play');
+
+let G = 8, T = 6, decoding = false, stepT = 0, prevTs = 0;
+let rowY = [], rowA = [], colA = [];
+
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+const hexRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const PALR = PAL.map(hexRgb);
+const rgb = c => `${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])}`;
+
+function rr(x, y, w, h, r) {
+  cx.beginPath();
+  cx.moveTo(x + r, y);
+  cx.arcTo(x + w, y, x + w, y + h, r);
+  cx.arcTo(x + w, y + h, x, y + h, r);
+  cx.arcTo(x, y + h, x, y, r);
+  cx.arcTo(x, y, x + w, y, r);
+  cx.closePath();
+}
+
+const per = () => NH / G;
+const leaderOf = i => Math.floor(i / per()) * per();
+const chipMid = h => GRID_TOP + h * CELLH + CELLH / 2;
+
+/* One row per K/V slot, same converging trick as the other widget: rows that
+   merge slide onto their group's row and fade, so only G rows survive. */
+function rowTargets() {
+  const p = per();
+  const top = GRID_TOP + (NH * CELLH - G * CELLH) / 2;
+  const ty = [], ta = [];
+  for (let i = 0; i < NH; i++) {
+    ty.push(top + Math.floor(i / p) * CELLH);
+    ta.push(i % p === 0 ? 1 : 0);
+  }
+  return { ty, ta };
+}
+
+function initState() {
+  const { ty, ta } = rowTargets();
+  rowY = ty.slice();
+  rowA = ta.slice();
+  colA = TOKENS.map((_, t) => (t < T ? 1 : 0));
+}
+
+function settle(dt) {
+  const { ty, ta } = rowTargets();
+  const k = 1 - Math.exp(-dt / 0.11);
+  const kc = 1 - Math.exp(-dt / 0.14);
+  let drift = 0;
+  for (let i = 0; i < NH; i++) {
+    rowY[i] += (ty[i] - rowY[i]) * k;
+    rowA[i] += (ta[i] - rowA[i]) * k;
+    drift += Math.abs(ty[i] - rowY[i]) + Math.abs(ta[i] - rowA[i]) * 40;
+  }
+  for (let t = 0; t < colA.length; t++) {
+    const target = t < T ? 1 : 0;
+    colA[t] += (target - colA[t]) * kc;
+    drift += Math.abs(target - colA[t]) * 40;
+  }
+  return drift;
+}
+
+function tokenLabels(front) {
+  cx.save();
+  cx.font = '10px monospace';
+  cx.textBaseline = 'middle';
+  cx.textAlign = 'left';
+  for (let t = 0; t < TOKENS.length; t++) {
+    if (colA[t] < 0.02) continue;
+    const newest = t === T - 1;
+    const hot = front >= 0 && Math.abs(t - front) < 1.2;
+    cx.save();
+    cx.globalAlpha = colA[t];
+    // Anchored at the column, reading up and to the right, so the labels
+    // stay clear of the grid no matter how long the token is.
+    cx.translate(GRID_X + t * CELLW + 3, GRID_TOP - 8);
+    cx.rotate(-0.8);
+    cx.fillStyle = newest ? '#f0f6fc' : hot ? '#e6edf3' : '#8b949e';
+    cx.fillText(TOKENS[t], 0, 0);
+    cx.restore();
+  }
+  cx.restore();
+}
+
+function draw(now) {
+  cx.clearRect(0, 0, W, CH);
+  const p = per();
+  const front = decoding ? (stepT / (STEP * 0.78)) * T : -1;
+
+  cx.font = '11px monospace';
+  cx.fillStyle = '#8b949e';
+  cx.textBaseline = 'middle';
+  cx.textAlign = 'left';
+  cx.fillText('query heads', CHIP_X, 32);
+  cx.fillText(`K/V cache  ·  ${G} ${G === 1 ? 'row' : 'rows'} × ${T} ${T === 1 ? 'token' : 'tokens'}`, GRID_X, 32);
+
+  tokenLabels(front);
+
+  // Cache grid, faintest rows first so a surviving row sits on top of the pile.
+  [...Array(NH).keys()].sort((a, b) => rowA[a] - rowA[b]).forEach(i => {
+    if (rowA[i] < 0.02) return;
+    const c = PALR[leaderOf(i)], y = rowY[i];
+    for (let t = 0; t < TOKENS.length; t++) {
+      if (colA[t] < 0.02) continue;
+      const glow = front >= 0 && front <= 1.05 * T ? Math.max(0, 1 - Math.abs(t - front) / 2.4) : 0;
+      const a = rowA[i] * colA[t];
+      const x = GRID_X + t * CELLW;
+      cx.save();
+      cx.globalAlpha = a;
+      cx.fillStyle = `rgba(${rgb(c)},${0.16 + 0.6 * glow})`;
+      rr(x, y + 3, CELLW - 2, 11, 2); cx.fill();
+      rr(x, y + 16, CELLW - 2, 11, 2); cx.fill();
+      if (glow > 0.35) {
+        cx.strokeStyle = `rgba(${rgb(c)},${glow})`;
+        cx.lineWidth = 1;
+        rr(x - 0.5, y + 2.5, CELLW - 1, 26, 3); cx.stroke();
+      }
+      cx.restore();
+    }
+    // Row spine and label
+    cx.save();
+    cx.globalAlpha = rowA[i] * 0.9;
+    cx.strokeStyle = `rgba(${rgb(c)},0.55)`;
+    cx.lineWidth = 1;
+    cx.beginPath();
+    cx.moveTo(GRID_X - 6, y + CELLH / 2);
+    cx.lineTo(GRID_X - 2, y + CELLH / 2);
+    cx.stroke();
+    cx.restore();
+  });
+
+  // Head chips, and a curve from each to the row its group owns.
+  for (let h = 0; h < NH; h++) {
+    const c = PALR[leaderOf(h)];
+    const y0 = chipMid(h), y1 = rowY[h] + CELLH / 2;
+    const pulse = decoding ? 0.35 + 0.3 * Math.max(0, Math.sin((stepT / STEP) * Math.PI)) : 0.42;
+    cx.strokeStyle = `rgba(${rgb(c)},${pulse})`;
+    cx.lineWidth = 2;
+    cx.beginPath();
+    cx.moveTo(CHIP_X + CHIP_W, y0);
+    cx.bezierCurveTo(CHIP_X + CHIP_W + 34, y0, GRID_X - 40, y1, GRID_X - 8, y1);
+    cx.stroke();
+  }
+  for (let h = 0; h < NH; h++) {
+    const c = PALR[leaderOf(h)], y = GRID_TOP + h * CELLH + 2;
+    rr(CHIP_X, y, CHIP_W, CELLH - 4, 6);
+    cx.fillStyle = `rgba(${rgb(c)},0.12)`;
+    cx.fill();
+    cx.strokeStyle = `rgba(${rgb(c)},0.9)`;
+    cx.lineWidth = 1.4;
+    cx.stroke();
+    cx.fillStyle = '#e6edf3';
+    cx.font = '11px monospace';
+    cx.textAlign = 'left';
+    cx.textBaseline = 'middle';
+    cx.fillText(`Q head ${h + 1}`, CHIP_X + 12, y + (CELLH - 4) / 2);
+  }
+
+  if (p > 1) {
+    cx.fillStyle = '#6e7681';
+    cx.font = '10px monospace';
+    cx.textAlign = 'left';
+    cx.fillText(`${p} heads per row`, CHIP_X, CH - 10);
+  }
+}
+
+const fmt = b => b >= 1073741824 ? `${(b / 1073741824).toFixed(2)} GB`
+  : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB`
+  : `${(b / 1024).toFixed(0)} KB`;
+
+function syncUI() {
+  const p = per();
+  const name = G === NH ? 'Multi-head attention (MHA)'
+    : G === 1 ? 'Multi-query attention (MQA)'
+    : 'Grouped-query attention (GQA)';
+  document.getElementById('v-groups').textContent = String(G);
+  document.getElementById('v-tokens').textContent = String(T);
+  document.getElementById('mode').textContent = name;
+  document.getElementById('stats').textContent =
+    `${G * T} cells · ${G} K/V ${G === 1 ? 'row' : 'rows'} × ${T} ${T === 1 ? 'token' : 'tokens'} · ` +
+    `${p} ${p === 1 ? 'head' : 'heads'} per row · ` +
+    `${fmt(CELL_BYTES * G * 4096)} at a full 4096-token context`;
+  document.getElementById('cache-fill').style.width =
+    `${(G * T) / (NH * TOKENS.length) * 100}%`;
+  document.getElementById('cache-val').textContent = fmt(CELL_BYTES * G * T);
+  btnPlay.textContent = decoding ? '⏸ Pause' : T >= TOKENS.length ? '↺ Replay' : '▶ Decode';
+  slT.value = String(T);
+}
+
+function size() {
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(W * dpr);
+  cv.height = Math.round(CH * dpr);
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function frame(ts) {
+  const dt = prevTs ? Math.min(0.05, (ts - prevTs) / 1000) : 0;
+  prevTs = ts;
+  if (decoding) {
+    stepT += dt;
+    if (stepT >= STEP) {
+      stepT = 0;
+      if (T < TOKENS.length) { T++; syncUI(); }
+      else { decoding = false; syncUI(); }
+    }
+  }
+  const drift = settle(dt);
+  if (decoding || drift > 0.4) draw(ts);
+  requestAnimationFrame(frame);
+}
+
+slG.addEventListener('input', () => { G = GROUPS[parseInt(slG.value)]; syncUI(); });
+slT.addEventListener('input', () => {
+  T = parseInt(slT.value);
+  decoding = false;
+  stepT = 0;
+  syncUI();
+  draw(performance.now());
+});
+btnPlay.addEventListener('click', () => {
+  if (T >= TOKENS.length) { T = 1; stepT = 0; }
+  decoding = !decoding;
+  syncUI();
+});
+document.getElementById('btn-reset').addEventListener('click', () => {
+  T = 1;
+  decoding = false;
+  stepT = 0;
+  syncUI();
+  draw(performance.now());
+});
+
+size();
+initState();
+syncUI();
+draw(0);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
