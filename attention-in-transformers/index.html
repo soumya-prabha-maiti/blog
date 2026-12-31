@@ -10,7 +10,7 @@
         onload="renderMathInElement(document.getElementById('post'));"></script>
 <link rel="stylesheet" href="../assets/blog.css">
 <script defer src="../assets/posts.js"></script>
-<script defer src="../assets/post-header.js"></script>
+<script defer src="../assets/post-page.js"></script>
 <style>
 /* Post-specific. blog.css provides the base theme, article column and #controls. */
 body { padding-bottom: 40px; }
@@ -43,6 +43,8 @@ canvas { position: static; max-width: 100%; background: #161b22; border: 1px sol
 #controls + #anim-controls { margin-top: 2px; }
 #anim { width: 100%; height: auto; display: block; }
 #anim-stage { margin-top: 12px; font-size: 13px; color: #f0f6fc; }
+#anim-event { font-size: 12px; color: #58a6ff; margin-top: 2px; }
+#anim-seek-v { min-width: 44px; text-align: right; }
 #anim-caption { font-size: 13px; color: #8b949e; line-height: 1.75; margin-top: 4px; min-height: 48px; }
 #post a { color: #58a6ff; }
 #post code { font-family: monospace; font-size: 0.95em; color: #79c0ff; }
@@ -72,13 +74,14 @@ canvas { position: static; max-width: 100%; background: #161b22; border: 1px sol
 <div id="anim-controls">
   <label>Query token: <select id="anim-query"></select></label>
   <button id="anim-play">▶ Play</button>
-  <button id="anim-prev">⏮ Prev</button>
-  <button id="anim-next">⏭ Next</button>
+  <button id="anim-prev" title="Previous key moment">⏮ Prev</button>
+  <button id="anim-next" title="Next key moment">⏭ Next</button>
   <label>Speed: <input type="range" id="anim-speed" min="0.25" max="2.5" step="0.25" value="1"><span id="anim-speed-v">1.0×</span></label>
-  <label>Scrub: <input type="range" id="anim-seek" min="0" max="100" step="1" value="0" style="width:170px"></label>
+  <label>Scrub: <input type="range" id="anim-seek" min="0" max="100" step="1" value="0" style="width:170px"><span id="anim-seek-v">1/1</span></label>
 </div>
 <canvas id="anim"></canvas>
 <div id="anim-stage"></div>
+<div id="anim-event"></div>
 <div id="anim-caption"></div>
 
   <h2>Every weight at once</h2>
@@ -360,7 +363,7 @@ const ACAPTION = {
   dots: 'Every key in the sentence is laid out first, then the query walks down them. Each dot product is built one component at a time: a key pointing the same way as the query scores high, one pointing the other way scores negative.',
   scale: 'The vectors have done their job, so they drop away and the scores take the centre. Now divide every one by √d_k. A dot product over d_k terms has variance d_k, so without this the spread would grow with head width and shove softmax into a corner. Here d_k = 4, so every score halves.',
   softmax: 'Exponentiate and normalise across the row, measured from the same zero axis. Every bar ends up on the positive side, the negative ones sweeping across zero on the way, and the lengths now add up to exactly the half-track: a mixing recipe over the sentence.',
-  values: 'Only now do the values matter. The bars slide left to make room, each token\u2019s value vector appears beside its weight, and the scaled copy a × v to the right of that is what gets added up.',
+  values: 'Only now do the values matter. The bars slide left to make room and every value vector appears beside its weight, then one row at a time the scaled copy weight × v arrives on the right and is added into the running total.',
   out: 'That sum is the new vector for this token: same position, now carrying information pulled from the rest of the sentence. This is what gets passed on to the next layer.'
 };
 
@@ -372,8 +375,12 @@ const aSeek = document.getElementById('anim-seek');
 const aStageEl = document.getElementById('anim-stage');
 const aCapEl = document.getElementById('anim-caption');
 
+const aSeekEl = document.getElementById('anim-seek-v');
+const aEventEl = document.getElementById('anim-event');
+
 let aH = 480, aTime = 0, aPlaying = true, aSpeed = 1, aPrevTs = 0;
 let aQuery = 0, aStages = [], aTotal = 1, aLastStage = null;
+let aEvents = [], aEvIdx = -1;
 
 const aClamp = t => t < 0 ? 0 : t > 1 ? 1 : t;
 const aEase = t => { t = aClamp(t); return t * t * (3 - 2 * t); };
@@ -392,7 +399,45 @@ function aBuildStages() {
   let t = 0;
   aStages = defs.map(([id, label, dur]) => { const s = { id, label, start: t, dur }; t += dur; return s; });
   aTotal = t;
-  aSeek.max = String(Math.round(aTotal * 100));
+  aBuildEvents();
+}
+
+/* The scrub bar indexes these, not raw time: each entry is a moment where
+   something has just finished, so landing on one shows a settled frame. */
+function aBuildEvents() {
+  const tokens = getTokens(), n = tokens.length;
+  const S = {};
+  aStages.forEach(s => { S[s.id] = s; });
+  const ev = [{ t: 0, label: 'the sentence' }];
+  ev.push({ t: S.query.start + 1.3, label: 'the query vector q' });
+  ev.push({ t: S.dots.start + DOT_LAY, label: 'every key laid out' });
+  for (let j = 0; j < n; j++) {
+    ev.push({ t: S.dots.start + DOT_LAY + j * DOT_PER + 0.9, label: `q·k with "${tokens[j]}"` });
+  }
+  ev.push({ t: S.scale.start + COLLAPSE, label: 'the scores alone, centred' });
+  ev.push({ t: S.scale.start + S.scale.dur - 0.1, label: 'divided by √d_k' });
+  ev.push({ t: S.softmax.start + S.softmax.dur - 0.1, label: 'softmax weights' });
+  ev.push({ t: S.values.start + COLLAPSE + 0.15, label: 'the value vectors' });
+  for (let j = 0; j < n; j++) {
+    ev.push({ t: S.values.start + COLLAPSE + j * 0.85 + 0.55, label: `weight × v added for "${tokens[j]}"` });
+  }
+  ev.push({ t: S.out.start + 0.3, label: 'the output vector' });
+  aEvents = ev;
+  aSeek.max = String(aEvents.length - 1);
+}
+
+function aEventAt(time) {
+  for (let k = aEvents.length - 1; k > 0; k--) if (time >= aEvents[k].t - 1e-6) return k;
+  return 0;
+}
+
+function aSyncSeek() {
+  const k = aEventAt(aTime);
+  if (k === aEvIdx) return;
+  aEvIdx = k;
+  aSeek.value = String(k);
+  aSeekEl.textContent = `${k + 1}/${aEvents.length}`;
+  aEventEl.textContent = aEvents[k].label;
 }
 
 function aStageAt(time) {
@@ -577,12 +622,19 @@ function aDraw() {
   if (id === 'query') return;
 
   const keyPhase = id === 'dots' || id === 'scale' || id === 'softmax';
+  const acc = new Array(dK).fill(0);
+  const valSweep = id === 'values' ? (tt - COLLAPSE) / 0.85 : id === 'out' ? n + 2 : -1;
+  const valIn = aClamp(aEase(valSweep / 0.6));   // the first scaled value arriving
+
   if (vecA > 0.02) {
     actx.save();
     actx.globalAlpha = vecA;
     aText(keyPhase ? 'keys  k(token)' : 'values  v(token)', pos.cells, 106, ACOL.mut, 10);
     if (id === 'dots' && sweep > -0.3) aText('q × k, elementwise', pos.prod, 106, ACOL.mut, 10);
-    if (!keyPhase) aText('a × v', pos.prod, 106, ACOL.mut, 10);
+    if (!keyPhase) {
+      actx.globalAlpha = vecA * valIn;
+      aText('weight × v', pos.prod, 106, ACOL.mut, 10);
+    }
     actx.restore();
   }
   // The score column keeps its old name until the thing it names has finished moving.
@@ -591,9 +643,6 @@ function aDraw() {
   else if (id === 'scale') aHeadSwap(pos.score, H_DOT, H_SCORE, aEase((tt - COLLAPSE) / 0.35));
   else if (id === 'softmax') aHeadSwap(pos.score, H_SCORE, H_WEIGHT, aEase((softF - 0.15) / 0.3));
   else aText('weight', pos.score, 106, ACOL.mut, 10, 'right');
-
-  const acc = new Array(dK).fill(0);
-  const valSweep = id === 'values' ? (tt - COLLAPSE) / 0.85 : id === 'out' ? n + 2 : -1;
 
   for (let j = 0; j < n; j++) {
     const y = AROWS_Y + j * AROW;
@@ -648,16 +697,17 @@ function aDraw() {
     aBar(y, pos.bar, soft[j], 1, 1);
     if (vecA > 0.02) {
       aCells(pos.cells, y, d.V[j], ACOL.v, { alpha: vecA * (0.45 + 0.55 * a) });
-      aCells(pos.prod, y, d.V[j].map(v => v * soft[j]), ACOL.acc, { alpha: vecA * (0.2 + 0.8 * a) });
+      // Each scaled copy appears only when the sweep reaches its row.
+      if (a > 0.01) aCells(pos.prod, y, d.V[j].map(v => v * soft[j]), ACOL.acc, { alpha: vecA * a });
     }
     for (let c = 0; c < dK; c++) acc[c] += d.V[j][c] * soft[j] * a;
   }
 
-  if (!keyPhase && vecA > 0.02) {
+  if (!keyPhase && vecA * valIn > 0.02) {
     const oy = AROWS_Y + n * AROW + 30;
     const w = dK * (ACW + ACG) - ACG;
     actx.save();
-    actx.globalAlpha = vecA;
+    actx.globalAlpha = vecA * valIn;
     actx.strokeStyle = ACOL.line;
     actx.lineWidth = 1;
     actx.beginPath();
@@ -667,7 +717,7 @@ function aDraw() {
     aText('Σ', pos.prod - 16, oy + ACH / 2, ACOL.hi, 14, 'right');
     aText(`new vector for "${tokens[aQuery]}"`, pos.prod, oy + ACH + 16, ACOL.mut, 11);
     actx.restore();
-    aCells(pos.prod, oy, acc, ACOL.hi, { alpha: vecA });
+    aCells(pos.prod, oy, acc, ACOL.hi, { alpha: vecA * valIn });
   }
 }
 
@@ -679,8 +729,8 @@ function aSetPlaying(on) {
 
 function aJump(time) {
   aTime = Math.max(0, Math.min(aTotal, time));
-  aSeek.value = String(Math.round(aTime * 100));
   aSetPlaying(false);
+  aSyncSeek();
   aDraw();
 }
 
@@ -696,7 +746,8 @@ function aReset(play) {
   aSize();
   aTime = 0;
   aLastStage = null;
-  aSeek.value = '0';
+  aEvIdx = -1;
+  aSyncSeek();
   aSetPlaying(play);
   aDraw();
 }
@@ -704,14 +755,18 @@ function aReset(play) {
 aQuerySel.addEventListener('change', () => { aQuery = parseInt(aQuerySel.value); aReset(true); });
 aPlayBtn.addEventListener('click', () => aSetPlaying(!aPlaying));
 document.getElementById('anim-next').addEventListener('click', () => {
-  const { i } = aStageAt(aTime);
-  aJump(i + 1 < aStages.length ? aStages[i + 1].start + 0.001 : aTotal);
+  const k = aEventAt(aTime);
+  aJump(k + 1 < aEvents.length ? aEvents[k + 1].t : aTotal);
 });
 document.getElementById('anim-prev').addEventListener('click', () => {
-  const { i, p } = aStageAt(aTime);
-  aJump(p > 0.08 ? aStages[i].start + 0.001 : aStages[Math.max(0, i - 1)].start + 0.001);
+  const k = aEventAt(aTime);
+  // Mid-event, step back to the start of this one; otherwise to the one before.
+  aJump(aEvents[aTime > aEvents[k].t + 0.08 ? k : Math.max(0, k - 1)].t);
 });
-aSeek.addEventListener('input', () => aJump(parseInt(aSeek.value) / 100));
+aSeek.addEventListener('input', () => {
+  const k = Math.max(0, Math.min(aEvents.length - 1, parseInt(aSeek.value) || 0));
+  aJump(aEvents[k].t);
+});
 const aSpeedEl = document.getElementById('anim-speed');
 aSpeedEl.addEventListener('input', () => {
   aSpeed = parseFloat(aSpeedEl.value);
@@ -727,7 +782,7 @@ function aFrame(ts) {
   if (aPlaying) {
     aTime += dt * aSpeed;
     if (aTime >= aTotal) { aTime = aTotal; aSetPlaying(false); }
-    aSeek.value = String(Math.round(aTime * 100));
+    aSyncSeek();
     aDraw();
   }
   requestAnimationFrame(aFrame);

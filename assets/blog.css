@@ -10,6 +10,8 @@ body { background: #0d1117; color: #e6edf3; font-family: monospace; overflow-x: 
 :root {
   --content-width: 900px;
   --content-gutter: 24px;
+  --outline-width: 220px;
+  --outline-gap: 32px;
 }
 
 /* ---------------------------------------------- Article */
@@ -21,6 +23,16 @@ body { background: #0d1117; color: #e6edf3; font-family: monospace; overflow-x: 
   color: #e6edf3;
   line-height: 2;
 }
+#post .post-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+#post .post-outline,
+#post .post-content {
+  grid-column: 1;
+  grid-row: 1;
+}
+#post .post-content { min-width: 0; }
 #post h1 { font-size: 32px; margin-bottom: 10px; color: #f0f6fc; }
 #post h2 { font-size: 28px; margin-top: 20px; color: #f0f6fc; }
 #post h3 { font-size: 21px; margin-top: 18px; color: #f0f6fc; }
@@ -43,7 +55,10 @@ body { background: #0d1117; color: #e6edf3; font-family: monospace; overflow-x: 
 /* ---------------------------------------------- Canvas */
 #canvas-wrap { overflow-x: scroll; overflow-y: hidden; position: relative; min-height: 300px; }
 #spacer { height: 1px; }
-canvas { display: block; position: sticky; left: 0; top: 0; }
+/* left: 0 keeps the canvas in view while #canvas-wrap scrolls sideways. Deliberately
+   no `top`: that would pin every canvas to the viewport, so a canvas outside a scroll
+   wrapper would hover over the article instead of scrolling with it. */
+canvas { display: block; position: sticky; left: 0; }
 
 /* ---------------------------------------------- Token text */
 #text-section { padding: 12px 0; font-size: 13px; line-height: 1.8; }
@@ -73,7 +88,68 @@ a.tag:hover, .tag-chip:hover { border-color: #58a6ff; color: #e6edf3; }
 .tag-chip { cursor: pointer; }
 .tag-chip.clear { background: transparent; border-style: dashed; }
 
-/* ---------------------------------------------- Post header (from posts.js) */
+/* ---------------------------------------------- Post navigation and header */
+.post-navbar {
+  position: sticky;
+  z-index: 30;
+  top: 0;
+  width: 100%;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  background: #000;
+  border-bottom: 1px solid #21262d;
+}
+.post-navbar-button {
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #8b949e;
+  cursor: pointer;
+}
+.post-navbar-button:hover,
+.post-navbar-button:focus-visible {
+  background: #161b22;
+  color: #e6edf3;
+  outline: none;
+}
+.post-navbar-button svg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.post-navbar-title {
+  position: absolute;
+  left: 50%;
+  width: var(--content-width);
+  overflow: hidden;
+  color: #e6edf3;
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -4px);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.post-navbar-title.visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
 #post .post-header {
   margin-bottom: 22px;
   padding-bottom: 18px;
@@ -93,13 +169,72 @@ a.tag:hover, .tag-chip:hover { border-color: #58a6ff; color: #e6edf3; }
   align-items: center;
   margin-top: 14px;
 }
-#post .back-link {
-  display: inline-block;
-  color: #58a6ff;
-  text-decoration: none;
+
+/* ---------------------------------------------- Post contents outline */
+#post h2, #post h3, #post h4, #post h5, #post h6 { scroll-margin-top: 72px; }
+#post .post-outline {
+  position: sticky;
+  top: 64px;
+  align-self: start;
+  width: var(--outline-width);
+  max-height: calc(100vh - 104px);
+  margin-left: calc(-1 * (var(--outline-width) + var(--outline-gap)));
+  overflow-y: auto;
   font-size: 12px;
+  line-height: 1.54;
 }
-#post .back-link:hover { text-decoration: underline; }
+#post .post-outline-header { display: none; }
+#post .post-outline-body { overflow-y: auto; }
+#post .post-outline ol { list-style: none; }
+#post .post-outline li { margin: 0; }
+#post .post-outline-link {
+  display: block;
+  padding: 4px 0;
+  color: #8b949e;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+#post .post-outline-link:hover,
+#post .post-outline-link.active { color: #e6edf3; }
+#post .post-outline-link.level-3 { margin-left: 16px; }
+#post .post-outline-link.level-4 { margin-left: 32px; }
+#post .post-outline-link.level-5 { margin-left: 48px; }
+#post .post-outline-link.level-6 { margin-left: 64px; }
+
+#post .post-outline.collapsed { display: none; }
+
+@media (max-width: 1403px) {
+  #post .post-body { display: block; }
+  #post .post-outline {
+    position: fixed;
+    z-index: 25;
+    top: 60px;
+    left: 12px;
+    width: min(280px, calc(100vw - 24px));
+    max-height: calc(100vh - 72px);
+    margin-left: 0;
+    overflow: hidden;
+    border: 1px solid #30363d;
+    border-radius: 10px;
+    background: #161b22;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+  #post .post-outline-header {
+    display: block;
+    padding: 12px 16px 6px;
+  }
+  #post .post-outline-title {
+    color: #e6edf3;
+    font-weight: 600;
+  }
+  #post .post-outline-body {
+    max-height: calc(100vh - 118px);
+    padding: 0 8px 10px;
+  }
+  #post .post-outline-link { padding: 5px 8px; }
+  #post .post-outline-link:hover,
+  #post .post-outline-link.active { background: #21262d; }
+}
 
 /* ---------------------------------------------- Home page */
 #home {

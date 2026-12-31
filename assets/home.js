@@ -1,5 +1,5 @@
 /* Home page: post list, tag filter and text search, from window.POSTS.
-   Selected tags are ANDed and mirrored into the URL hash
+   Selected tags are ORed and mirrored into the URL hash
    (e.g. #tags=transformers,positional-encoding) so a filtered view is shareable. */
 (function () {
   const posts = (window.POSTS || []).slice().sort((a, b) => b.date.localeCompare(a.date));
@@ -29,7 +29,7 @@
     const query = searchInput.value.trim().toLowerCase();
     const haystack = `${post.title} ${post.blurb} ${post.tags.join(' ')}`.toLowerCase();
     const textOk = !query || query.split(/\s+/).every(term => haystack.includes(term));
-    const tagsOk = [...selected].every(tag => post.tags.includes(tag));
+    const tagsOk = selected.size === 0 || [...selected].some(tag => post.tags.includes(tag));
     return textOk && tagsOk;
   }
 

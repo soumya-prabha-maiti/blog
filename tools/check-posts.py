@@ -1,6 +1,6 @@
 """Structural check for restyled posts.
 
-Verifies each post: links blog.css, loads posts.js + post-header.js, has a
+Verifies each post: links blog.css, loads posts.js + post-page.js, has a
 generic <title>, has no hardcoded <h1>, wraps everything in <article id="post">,
 is registered in posts.js, and still has its inline widget script intact.
 """
@@ -24,7 +24,7 @@ for path in sorted(Path('.').glob('*/index.html')):
     checks = {
         'blog.css linked': 'assets/blog.css' in html,
         'posts.js loaded': 'assets/posts.js' in html,
-        'post-header.js loaded': 'assets/post-header.js' in html,
+        'post-page.js loaded': 'assets/post-page.js' in html,
         'generic <title>': '<title>AI Visualizations</title>' in html,
         'no hardcoded <h1>': not re.search(r'<h1[\s>]', no_comments),
         'article#post wrapper': '<article id="post">' in html and '</article>' in html,
