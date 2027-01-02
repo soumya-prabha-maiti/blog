@@ -182,13 +182,15 @@
   
   <h3>Naive Matrix Multiplication</h3>
   
-  <p>Naive matrix maultiplication involves three nested loops - the outer two determining which row and which column of the two matrices to multiply, while the innermost loop traverses the row of one matrix and the column of another and performs multiply-and-add.</p>
+  <p>Naive matrix multiplication involves three nested loops—the outer two determine which row and column of the matrices to multiply, while the innermost loop traverses the row of one matrix and the column of the other and performs multiply-and-add.</p>
+
+  <p>In the widgets below, \(t\) is the tile side length, while \(r\), \(k\), and \(c\) specify the number of tiles along the output-row, shared, and output-column dimensions. Therefore, \(A\) is \((rt)\times(kt)\), \(B\) is \((kt)\times(ct)\), and \(C\) is \((rt)\times(ct)\).</p>
 
   <div id="naive-matmul-animation"></div>
 
   <h4>Disadvantage</h4>
 
-  Every cell in the resultant matrix is computed by one thread. This means every thread reads elements from one row of A and one column of B, one pair at a time, from global memory. The main disadvantage - multiple threads might be reading the same row or column independently, causing duplicate memory reads which makes this algorithm extremely slow.
+  <p>Every cell in the resultant matrix is computed by one thread. This means every thread reads elements from one row of A and one column of B, one pair at a time, from global memory. The main disadvantage is that multiple threads might read the same row or column independently, causing duplicate memory reads that make this algorithm extremely slow.</p>
 
   <h3>Tiled Matrix Multiplication</h3>
 
@@ -199,11 +201,13 @@
 
   <div id="tiled-matmul-animation"></div>
 
+  <p>The tiled algorithm performs the same arithmetic as the naive algorithm. Its advantage comes from loading each input tile once and reusing its values across multiple threads. The following comparison counts how many explicit global-memory reads each approach requires.</p>
+
   <h4>Global Memory Reads Saved</h4>
 
   <div id="memory-read-comparison"></div>
 
-  <!-- To be continued -->
+  <p>Tiling reduces global-memory reads by a factor of \(t\) in this simplified model. This does not guarantee a \(t\)-times runtime improvement because synchronization, caches, occupancy, and hardware also affect execution time. The central benefit is that more computation is performed for every value fetched from global memory.</p>
  
 </article>
 <script>
